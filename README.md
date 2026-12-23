@@ -3,9 +3,27 @@ Bluetooth Low Energy connector for HCALORY diesel heaters, starting with the MVP
 
 ## Project status
 
-Interface design. No operational heater control is included in this draft.
+Install with Python 3.11+ in the same environment as the controller using `python -m pip install .`. The entry point is hcalory_ble. Run `python -m diesel_heater_hcalory_ble discover` only on the intended host with Bluetooth permission. It lists local candidates without opening sessions. A radio address or Mac identifier is host-specific. Confirm each device separately.
 
-Keep Bluetooth details inside this connector. Test protocol changes on synthetic data first.
+Example private heater entry for the controller configuration, with placeholders.
+
+```json
+{
+  "cabin": {
+    "connector": "hcalory_ble",
+    "binding": {
+      "address": "LOCAL_IDENTIFIER",
+      "pinFile": "/absolute/private/path/to/device-pin",
+      "allow": [],
+      "allowSchedule": false
+    }
+  }
+}
+```
+
+The owner-only PIN file (mode 0600) holds the device password as text. Keep it outside Git. An optional name must match the advertised name exactly. The empty allow list blocks heating controls. Login and periodic status requests still use Bluetooth writes. A short negotiated write length can prevent connection.
+
+The allow list recognizes setTargetC, setMode, setGear, setAutoStartStop, start and stop. Physical scheduled changes additionally require allowSchedule true. Keep both gates closed until supervised validation. The Python driver has synthetic test coverage. Live operation on each F or TB variant is unverified. HH10 represents gear 10. This package provides no automatic cleaning cycle.
 
 [Interface notes](docs/interface.md) · [Synthetic snapshot](docs/example.json)
 
@@ -14,15 +32,9 @@ Keep Bluetooth details inside this connector. Test protocol changes on synthetic
 - [diesel-heater-controller](https://github.com/hackmare/diesel-heater-controller)
 - [signalk-diesel-heater](https://github.com/hackmare/signalk-diesel-heater)
 
-## Roadmap
-
-- [ ] Build and test a streaming MVP2 decoder
-- [ ] Implement authenticated telemetry, keepalive and reconnects
-- [ ] Validate supervised operations separately for each device
-
 ## Development
 
-Run the example check from the repository root.
+Run the tests from the repository root.
 
 ```sh
 python3 -m unittest discover -s tests
