@@ -20,3 +20,6 @@ __pycache__/
 node_modules/
 dist/
 coverage/
+*.egg-info/
+build/
+*.pin

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "diesel-heater-hcalory-ble"
+version = "0.2.0.dev0"
+description = "HCALORY MVP2 connector for diesel-heater-controller"
+requires-python = ">=3.11"
+dependencies = ["bleak>=1,<4"]
+license = {file = "LICENSE"}
+
+[project.entry-points."diesel_heater.connectors"]
+hcalory_ble = "diesel_heater_hcalory_ble:HCALORY"
+
+[tool.setuptools]
+packages = ["diesel_heater_hcalory_ble"]

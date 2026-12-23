@@ -1,0 +1,141 @@
+"""One session per instance. The controller supervises reconnects."""
+
+import asyncio
+import time
+from pathlib import Path
+
+from bleak import BleakClient, BleakScanner
+
+from .protocol import Framer, button, decode, login
+
+
+def uuid(short):
+    return f"0000{short}-0000-1000-8000-00805f9b34fb"
+
+
+SERVICE = uuid("bd39")
+WRITE = uuid("bdf7")
+NOTIFY = uuid("bdf8")
+
+
+class HCALORY:
+    def __init__(self):
+        self.client = None
+        self.tasks = []
+        self.latest = None
+        self.ready = False
+        self.tx = asyncio.Lock()
+
+    def capabilities(self):
+        return dict(
+            temperatureControl=True,
+            targetRangeC=[0, 40],
+            gearRange=[1, 10],
+            autoStartStop=True,
+            factoryTimers=None,
+            simulated=False,
+            operations=[],
+        )
+
+    async def discover(self):
+        devices = await BleakScanner.discover(service_uuids=[SERVICE], timeout=8)
+        return [dict(name=p.name, address=p.address) for p in devices]
+
+    async def connect(self, binding):
+        address = binding["address"]
+        pin = Path(binding["pinFile"])
+        if not pin.is_file() or pin.stat().st_mode & 0o077:
+            raise ValueError("Use an owner-only PIN file")
+        device = await BleakScanner.find_device_by_address(
+            address, timeout=10, service_uuids=[SERVICE]
+        )
+        if not device or device.address.lower() != address.lower():
+            raise ConnectionError()
+        q = asyncio.Queue(maxsize=32)
+        self.queue = q
+        parser = Framer()
+
+        def accept(frame):
+            if q.full():
+                while not q.empty():
+                    q.get_nowait()
+                frame = None
+            q.put_nowait(frame)
+
+        def on_data(_, raw):
+            for frame in parser.feed(raw):
+                accept((time.monotonic(), frame))
+
+        self.client = BleakClient(device, disconnected_callback=lambda _: accept(None))
+        await self.client.connect()
+        if binding.get("name") and device.name != binding["name"]:
+            raise ConnectionError("Binding mismatch")
+        service = self.client.services.get_service(SERVICE)
+        if not service:
+            raise ConnectionError("Unknown service")
+        self.output = service.get_characteristic(WRITE)
+        notify = service.get_characteristic(NOTIFY)
+        if (
+            not notify
+            or "notify" not in notify.properties
+            or not self.output
+            or "write-without-response" not in self.output.properties
+        ):
+            raise ConnectionError("Unexpected characteristics")
+        await self.client.start_notify(notify, on_data)
+        await self.write(login(pin.read_text().strip()))
+        async with asyncio.timeout(6):
+            while True:
+                _, f = await self.receive()
+                if f[7:9] == bytes([11, 12]) and len(f) >= 19:
+                    if f[17] != 1:
+                        raise PermissionError("Device authentication failed")
+                    break
+        self.ready = True
+        self.tasks = [asyncio.create_task(self.keepalive(q))]
+
+    async def write(self, data):
+        async with self.tx:
+            if not self.client or not self.client.is_connected:
+                raise ConnectionError()
+            if len(data) > self.output.max_write_without_response_size:
+                raise ConnectionError("BLE payload too large")
+            await self.client.write_gatt_char(self.output, data, response=False)
+
+    async def keepalive(self, q):
+        try:
+            while True:
+                await self.write(button(0))
+                await asyncio.sleep(2)
+        except Exception:
+            if not q.full():
+                q.put_nowait(None)
+            else:
+                self.ready = False
+
+    async def receive(self):
+        item = await self.queue.get()
+        if item is None or time.monotonic() - item[0] > 5:
+            raise ConnectionError()
+        return item
+
+    async def observe(self):
+        while self.ready:
+            received, f = await self.receive()
+            if f[7:9] == bytes([35, 3]):
+                self.latest = (received, f)
+                yield decode(f)
+
+    async def apply(self, operation, value):
+        raise ValueError("Read only")
+
+    async def disconnect(self):
+        self.ready = False
+        self.latest = None
+        for task in self.tasks:
+            task.cancel()
+        await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.tasks = []
+        if self.client:
+            client, self.client = self.client, None
+            await client.disconnect()
