@@ -45,3 +45,19 @@ The draft targets API v1. Packages will use independent semantic versions. No re
 ## License
 
 [MIT](LICENSE)
+
+## Read-only telemetry log
+
+For a standalone observation session, stop any competing Bluetooth clients
+first. With a private controller configuration containing a configured
+hcalory_ble heater called cabin, run the following from the Python environment.
+
+```sh
+python -m diesel_heater_hcalory_ble.monitor /path/to/config.json cabin
+```
+
+The monitor ignores control permissions and schedules. It authenticates and
+requests status only. Each sample is flushed as a timestamped JSON line in
+an owner-only file under private/ beside the configuration. A dropped link
+can leave gaps while the monitor retries. Press Ctrl+C to disconnect.
+Logs grow until stopped. Keep them outside version control.
