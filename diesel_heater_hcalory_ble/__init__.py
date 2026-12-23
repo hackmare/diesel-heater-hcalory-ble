@@ -6,7 +6,7 @@ from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
 
-from .protocol import Framer, button, decode, login
+from .protocol import OPERATIONS, Framer, button, command, decode, login
 
 
 def uuid(short):
@@ -20,6 +20,7 @@ NOTIFY = uuid("bdf8")
 
 class HCALORY:
     def __init__(self):
+        self.enabled = set()
         self.client = None
         self.tasks = []
         self.latest = None
@@ -34,7 +35,7 @@ class HCALORY:
             autoStartStop=True,
             factoryTimers=None,
             simulated=False,
-            operations=[],
+            operations=sorted(self.enabled),
         )
 
     async def discover(self):
@@ -42,6 +43,9 @@ class HCALORY:
         return [dict(name=p.name, address=p.address) for p in devices]
 
     async def connect(self, binding):
+        self.enabled = set(binding.get("allow", []))
+        if not self.enabled <= OPERATIONS:
+            raise ValueError("Unrecognized permission")
         address = binding["address"]
         pin = Path(binding["pinFile"])
         if not pin.is_file() or pin.stat().st_mode & 0o077:
@@ -127,7 +131,16 @@ class HCALORY:
                 yield decode(f)
 
     async def apply(self, operation, value):
-        raise ValueError("Read only")
+        if not self.ready or operation not in self.enabled or not self.latest:
+            raise ValueError("Unavailable or read only")
+        received, frame = self.latest
+        if (
+            time.monotonic() - received > 4
+            or not self.queue.empty()
+            or self.tx.locked()
+        ):
+            raise ConnectionError("Refresh status")
+        await self.write(command(frame, operation, value))
 
     async def disconnect(self):
         self.ready = False

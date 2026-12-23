@@ -92,3 +92,43 @@ def decode(frame):
         autoStartStop={1: True, 2: False}.get(frame[23]),
         fault=value if state == 15 else None,
     )
+
+
+OPERATIONS = {"setTargetC", "setGear", "setMode", "setAutoStartStop", "start", "stop"}
+
+
+def command(status, op, value):
+    s = decode(status)
+    state = s["state"]
+    if state in ("fault", "unknown") or status[37] != 0:
+        raise ValueError("Unsupported state or units")
+    if (
+        op == "setTargetC"
+        and s["targetC"] is not None
+        and type(value) is int
+        and 0 <= value <= 40
+    ):
+        return packet(0x0706, bytes([value, 0]))
+    if (
+        op == "setGear"
+        and state == "running"
+        and s["mode"] == "gear"
+        and type(value) is int
+        and 1 <= value <= 10
+    ):
+        return packet(0x0607, bytes([value]))
+    if op == "setMode" and state == "running" and value in ("thermostat", "gear"):
+        return button(6 if value == "thermostat" else 7)
+    if (
+        op == "setAutoStartStop"
+        and s["mode"] == "thermostat"
+        and type(value) is bool
+        and s["autoStartStop"] is not None
+        and s["autoStartStop"] != value
+    ):
+        return button(5)
+    if op == "start" and state == "off" and value is True:
+        return button(2)
+    if op == "stop" and state in ("running", "starting", "standby") and value is True:
+        return button(1)
+    raise ValueError("Incompatible command")
