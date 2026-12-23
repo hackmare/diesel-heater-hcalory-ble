@@ -76,22 +76,22 @@ def decode(frame):
             return None
         return word(i + 1) * (-1 if frame[i] else 1)
 
-    return dict(
-        state=phase,
-        mode=mode,
-        gear=value if mode == "gear" and state == 8 and 1 <= value <= 10 else None,
-        targetC=value
+    return {
+        "state": phase,
+        "mode": mode,
+        "gear": value if mode == "gear" and state == 8 and 1 <= value <= 10 else None,
+        "targetC": value
         if frame[37] == 0
         and phase not in ("unknown", "fault")
         and frame[21] in (0, 1)
         and value <= 40
         else None,
-        ambientC=temp(29),
-        bodyC=temp(26),
-        supplyV=word(24),
-        autoStartStop={1: True, 2: False}.get(frame[23]),
-        fault=value if state == 15 else None,
-    )
+        "ambientC": temp(29),
+        "bodyC": temp(26),
+        "supplyV": word(24),
+        "autoStartStop": {1: True, 2: False}.get(frame[23]),
+        "fault": value if state == 15 else None,
+    }
 
 
 OPERATIONS = {"setTargetC", "setGear", "setMode", "setAutoStartStop", "start", "stop"}

@@ -28,19 +28,19 @@ class HCALORY:
         self.tx = asyncio.Lock()
 
     def capabilities(self):
-        return dict(
-            temperatureControl=True,
-            targetRangeC=[0, 40],
-            gearRange=[1, 10],
-            autoStartStop=True,
-            factoryTimers=None,
-            simulated=False,
-            operations=sorted(self.enabled),
-        )
+        return {
+            "temperatureControl": True,
+            "targetRangeC": [0, 40],
+            "gearRange": [1, 10],
+            "autoStartStop": True,
+            "factoryTimers": None,
+            "simulated": False,
+            "operations": sorted(self.enabled),
+        }
 
     async def discover(self):
         devices = await BleakScanner.discover(service_uuids=[SERVICE], timeout=8)
-        return [dict(name=p.name, address=p.address) for p in devices]
+        return [{"name": p.name, "address": p.address} for p in devices]
 
     async def connect(self, binding):
         self.enabled = set(binding.get("allow", []))
@@ -111,7 +111,7 @@ class HCALORY:
             while True:
                 await self.write(button(0))
                 await asyncio.sleep(2)
-        except Exception:
+        except Exception:  # noqa: BLE001 - isolate transport failures
             if not q.full():
                 q.put_nowait(None)
             else:
