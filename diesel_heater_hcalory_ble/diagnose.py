@@ -13,6 +13,7 @@ from .protocol import decode
 
 class Probe(HCALORY):
     stage = "scan"
+    polls = 0
 
     async def write(self, data):
         self.stage = "login" if not self.ready else "status request"
@@ -21,10 +22,12 @@ class Probe(HCALORY):
             "bytes",
             len(data),
             "limit",
-            self.output.max_write_without_response_size,
+            self._write_limit(),
             flush=True,
         )
         await super().write(data)
+        if self.ready:
+            self.polls += 1
         self.stage = "login reply" if not self.ready else "telemetry"
 
     async def _wait_for_status_capacity(self):
@@ -41,51 +44,30 @@ class Probe(HCALORY):
                 await self._inspect_short_link()
             raise
         print(
-            "Ready. Reported limit",
+            "Ready. Effective limit",
+            self._write_limit(),
+            "Bleak limit",
             self.output.max_write_without_response_size,
             flush=True,
         )
 
-    async def _inspect_short_link(self):
-        # Bleak's private BlueZ helper uses the first write-without-response
-        # characteristic. Never fall back to another characteristic or notify.
-        backend = getattr(self.client, "_backend", None)
-        acquire = getattr(backend, "_acquire_mtu", None)
-        if callable(acquire):
-            try:
-                first = next(
-                    (
-                        c
-                        for c in self.client.services.characteristics.values()
-                        if "write-without-response" in c.properties
-                    ),
-                    None,
-                )
-                if first is self.output:
-                    await asyncio.wait_for(acquire(), 3)
-                    mtu = self.client.mtu_size
-                    print(
-                        "BlueZ AcquireWrite ATT MTU",
-                        mtu,
-                        "payload",
-                        mtu - 3,
-                        "Bleak limit",
-                        self.output.max_write_without_response_size,
-                        flush=True,
-                    )
-                else:
-                    print("Skipping MTU query: first writable characteristic differs")
-            except (
-                BleakError,
-                OSError,
-                AttributeError,
-                AssertionError,
-                RuntimeError,
-                IndexError,
-            ) as exc:
-                print("MTU query failed", type(exc).__name__, flush=True)
+    async def _bluez_mtu(self):
+        mtu = await super()._bluez_mtu()
+        if mtu is not None:
+            print(
+                "BlueZ AcquireWrite ATT MTU",
+                mtu,
+                "payload",
+                mtu - 3,
+                "Bleak limit",
+                self.output.max_write_without_response_size,
+                flush=True,
+            )
         else:
             print("BlueZ MTU query unavailable")
+        return mtu
+
+    async def _inspect_short_link(self):
         # Include any frames buffered since authentication during the wait.
         count = 0
         try:
@@ -107,7 +89,7 @@ class Probe(HCALORY):
         print("Valid unsolicited status frames since login:", count, flush=True)
 
 
-async def diagnose(binding):
+async def diagnose(binding, *, sustained=False):
     identity = {k: binding[k] for k in ("address", "pinFile", "name") if k in binding}
     for attempt in range(1, 4):
         if attempt > 1:
@@ -119,9 +101,21 @@ async def diagnose(binding):
                 h.connect({**identity, "allow": [], "allowSchedule": False}), 30
             )
             stream = h.observe()
-            for n in range(1, 6):
-                sample = await asyncio.wait_for(anext(stream), 7)
-                print("Reading", n, json.dumps(sample), flush=True)
+            started = asyncio.get_running_loop().time()
+            n = 0
+            async with asyncio.timeout(40):
+                while True:
+                    sample = await asyncio.wait_for(anext(stream), 7)
+                    n += 1
+                    elapsed = asyncio.get_running_loop().time() - started
+                    if n <= 5 or n % 5 == 0:
+                        print("Reading", n, json.dumps(sample), flush=True)
+                    if n >= 5 and (not sustained or (elapsed >= 20 and h.polls >= 5)):
+                        if sustained:
+                            print(
+                                f"PASS: {n} readings over {elapsed:.1f}s, {h.polls} status writes completed"
+                            )
+                        break
             return True
         except PermissionError:
             print("Authentication or file access denied. Stopping.")
@@ -144,13 +138,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("heater")
+    parser.add_argument(
+        "--sustained",
+        action="store_true",
+        help="Require at least 20 seconds of readings and five successful status writes",
+    )
     args = parser.parse_args()
     if args.config.stat().st_mode & 0o077:
         parser.error("Use a private configuration")
     item = json.loads(args.config.read_text())["heaters"].get(args.heater)
     if not item or item.get("connector") != "hcalory_ble":
         parser.error("Select a configured HCALORY heater")
-    if not asyncio.run(diagnose(item["binding"])):
+    if not asyncio.run(diagnose(item["binding"], sustained=args.sustained)):
         raise SystemExit(1)
 
 

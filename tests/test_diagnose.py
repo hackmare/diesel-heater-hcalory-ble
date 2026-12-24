@@ -6,7 +6,12 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from bleak.exc import BleakError
 
+from diesel_heater_hcalory_ble import WRITE
 from diesel_heater_hcalory_ble.diagnose import diagnose
+
+
+class FakeBlueZ:
+    __module__ = "bleak.backends.bluezdbus.client"
 
 
 class Diagnostic(unittest.IsolatedAsyncioTestCase):
@@ -88,9 +93,10 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
 
         from diesel_heater_hcalory_ble.diagnose import Probe
 
-        for mtu in (23, 64):
+        for mtu in (23, 24):
             probe = Probe()
             probe.output = SimpleNamespace(
+                uuid=WRITE,
                 properties=["write-without-response"],
                 max_write_without_response_size=20,
             )
@@ -100,6 +106,7 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
             probe.client = Mock(is_connected=True, mtu_size=mtu)
             probe.client.services.characteristics = {1: probe.output}
             acquire = AsyncMock()
+            probe.client._backend = FakeBlueZ()
             probe.client._backend._acquire_mtu = acquire
             with (
                 patch("diesel_heater_hcalory_ble._WRITE_WAIT", 0.01),
@@ -115,3 +122,68 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn("frames since login: 1", out.getvalue())
             self.assertFalse(probe.ready)
+
+    async def test_verified_session_allows_only_required_size(self):
+        from types import SimpleNamespace
+
+        from diesel_heater_hcalory_ble.diagnose import Probe
+        from diesel_heater_hcalory_ble.protocol import button
+
+        for mtu in (25, 247):
+            h = Probe()
+            h.output = SimpleNamespace(
+                uuid=WRITE,
+                properties=["write-without-response"],
+                max_write_without_response_size=20,
+            )
+            client = h.client = Mock(is_connected=True, mtu_size=mtu)
+            client._backend = FakeBlueZ()
+            client._backend._acquire_mtu = AsyncMock()
+            client.services.characteristics = {1: h.output}
+            client.write_gatt_char = AsyncMock()
+            client.disconnect = AsyncMock()
+            with (
+                redirect_stdout(io.StringIO()),
+                self.assertLogs("diesel_heater_hcalory_ble", level="WARNING"),
+            ):
+                await h._wait_for_status_capacity()
+                h.ready = True
+                await h.write(button(0))
+                client.write_gatt_char.assert_awaited_once_with(
+                    h.output, button(0), response=False
+                )
+                with self.assertRaises(ConnectionError):
+                    await h.write(bytes(23))
+                h.client = Mock(is_connected=True)
+                self.assertEqual(h._write_limit(), 20)
+                h.client = client
+                await h.disconnect()
+                self.assertEqual(h._write_limit(), 20)
+
+    async def test_skip_other_characteristic_and_failed_acquisition(self):
+        from types import SimpleNamespace
+
+        from diesel_heater_hcalory_ble import HCALORY
+
+        h = HCALORY()
+        h.output = SimpleNamespace(
+            uuid=WRITE,
+            properties=["write-without-response"],
+            max_write_without_response_size=20,
+        )
+        h.client = Mock(is_connected=True, mtu_size=247)
+        h.client._backend = FakeBlueZ()
+        acquire = h.client._backend._acquire_mtu = AsyncMock(
+            side_effect=BleakError("PRIVATE")
+        )
+        h.client.services.characteristics = {
+            1: Mock(properties=["write-without-response"]),
+            2: h.output,
+        }
+        self.assertIsNone(await h._bluez_mtu())
+        acquire.assert_not_called()
+        h.client.services.characteristics = {1: h.output}
+        with self.assertLogs("diesel_heater_hcalory_ble", level="WARNING") as logs:
+            self.assertIsNone(await h._bluez_mtu())
+        self.assertNotIn("PRIVATE", str(logs.output))
+        self.assertEqual(h._write_limit(), 20)

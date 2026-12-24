@@ -43,10 +43,17 @@ It uses the saved identity, disables controls, and requests five readings.
 It reports the connection stage and write limits, with up to three attempts
 ten seconds apart. Login rejection stops the test. It does not run schedules.
 
-If the reported limit stays short, the diagnostic checks for a second
-measurement on Linux. When Bleak's private BlueZ MTU helper is available
-and its first write-without-response characteristic is BDF7, it queries
-AcquireWrite and releases the descriptor without sending a packet. It
-reports ATT MTU, the corresponding payload ceiling (MTU minus three),
-the characteristic limit and a count of unsolicited valid status frames.
-These observations never override a write limit or enable a connection.
+When the characteristic reports 20 bytes, the Linux connector checks
+BlueZ immediately after login using Bleak's private MTU helper (verified
+against Bleak 3.1.0). It only queries when the first command characteristic
+is the selected BDF7. The helper releases the acquired descriptor. A fresh
+ATT MTU of at least 25 permits a 22-byte protocol frame on that client and
+characteristic only. A different client or a disconnect invalidates the
+fallback. An unavailable or insufficient MTU never raises the write limit.
+The normal characteristic limit still applies outside this fallback.
+
+Add `--sustained` to the diagnostic to require at least 20 seconds of
+readings and five completed status writes within 40 seconds per session.
+A completed write without response does not prove the heater acted on it.
+This check does not enable heating controls. On a short link the diagnostic
+counts unsolicited status packets separately.
