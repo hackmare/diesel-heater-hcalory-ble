@@ -36,3 +36,9 @@ and no control command is queued for later delivery.
 On Linux check `bluetoothctl --version`. [Bleak documents](https://bleak.readthedocs.io/en/latest/api/index.html#bleak.backends.characteristic.BleakGATTCharacteristic.max_write_without_response_size)
 that BlueZ older than 5.62 always reports 20 for this property. A newer
 version alone does not guarantee a sufficient negotiated limit.
+
+For an isolated read-only check with other Bluetooth clients stopped, run
+`python -m diesel_heater_hcalory_ble.diagnose CONFIG_FILE HEATER_ID`.
+It uses the saved identity, disables controls, and requests five readings.
+It reports the connection stage and write limits, with up to three attempts
+ten seconds apart. Login rejection stops the test. It does not run schedules.
