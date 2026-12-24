@@ -23,3 +23,16 @@ heaters remain unverified. Keep live hardware tests separate from CI.
 
 Reference for independent protocol validation:
 [HCALORY protocol notes](https://github.com/Spettacolo83/homeassistant-diesel-heater/blob/main/docs/protocols/HCALORY.md).
+
+## Write size during connection
+
+The 18-byte login can succeed while the reported write limit is still 20
+bytes. After authentication, the connector waits up to five seconds for
+the characteristic to accept a whole 22-byte status request. A persistently
+short limit produces a warning with the required and reported lengths and
+a connection failure. The controller can then reconnect. No packet is split
+and no control command is queued for later delivery.
+
+On Linux check `bluetoothctl --version`. [Bleak documents](https://bleak.readthedocs.io/en/latest/api/index.html#bleak.backends.characteristic.BleakGATTCharacteristic.max_write_without_response_size)
+that BlueZ older than 5.62 always reports 20 for this property. A newer
+version alone does not guarantee a sufficient negotiated limit.

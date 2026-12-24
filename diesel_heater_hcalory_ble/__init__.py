@@ -1,6 +1,7 @@
 """One session per instance. The controller supervises reconnects."""
 
 import asyncio
+import logging
 import time
 from pathlib import Path
 
@@ -16,6 +17,8 @@ def uuid(short):
 SERVICE = uuid("bd39")
 WRITE = uuid("bdf7")
 NOTIFY = uuid("bdf8")
+_WRITE_WAIT = 5.0
+_log = logging.getLogger(__name__)
 
 
 class HCALORY:
@@ -95,14 +98,40 @@ class HCALORY:
                     if f[17] != 1:
                         raise PermissionError("Device authentication failed")
                     break
+        # BlueZ can initially report only 20 bytes even after the login reply.
+        # Wait only during setup, never delay or replay an operator command.
+        await self._wait_for_status_capacity()
         self.ready = True
         self.tasks = [asyncio.create_task(self.keepalive(q))]
+
+    async def _wait_for_status_capacity(self):
+        required = len(button(0))
+        try:
+            async with asyncio.timeout(_WRITE_WAIT):
+                while self.client and self.client.is_connected:
+                    limit = self.output.max_write_without_response_size
+                    if limit >= required:
+                        return
+                    await asyncio.sleep(0.1)
+                raise ConnectionError("Disconnected during BLE negotiation")
+        except TimeoutError as exc:
+            _log.warning(
+                "BLE status request needs %d bytes, reported limit %d after %.1fs",
+                required,
+                limit,
+                _WRITE_WAIT,
+            )
+            raise ConnectionError("Insufficient BLE write capacity") from exc
 
     async def write(self, data):
         async with self.tx:
             if not self.client or not self.client.is_connected:
                 raise ConnectionError()
-            if len(data) > self.output.max_write_without_response_size:
+            limit = self.output.max_write_without_response_size
+            if len(data) > limit:
+                _log.warning(
+                    "BLE write needs %d bytes, reported limit %d", len(data), limit
+                )
                 raise ConnectionError("BLE payload too large")
             await self.client.write_gatt_char(self.output, data, response=False)
 
