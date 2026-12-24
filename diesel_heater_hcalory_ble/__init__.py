@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -20,6 +21,43 @@ WRITE = uuid("bdf7")
 NOTIFY = uuid("bdf8")
 _WRITE_WAIT = 5.0
 _log = logging.getLogger(__name__)
+
+
+async def _acquire_write(bus, path):
+    # dbus-fast is a Linux-only dependency of Bleak. Only query the selected
+    # characteristic. Bleak's private MTU helper chooses the first writable one.
+    from dbus_fast.message import Message
+
+    reply = await bus.call(
+        Message(
+            destination="org.bluez",
+            path=path,
+            interface="org.bluez.GattCharacteristic1",
+            member="AcquireWrite",
+            signature="a{sv}",
+            body=[{}],
+        )
+    )
+    if reply is None:
+        _log.warning("BDF7 AcquireWrite returned no reply")
+        return None
+    try:
+        if reply.error_name:
+            _log.warning("BDF7 AcquireWrite rejected (%s)", reply.error_name)
+            return None
+        if (
+            reply.signature != "hq"
+            or len(reply.unix_fds) != 1
+            or len(reply.body) != 2
+            or reply.body[0] != 0
+        ):
+            _log.warning("Unexpected BDF7 AcquireWrite reply")
+            return None
+        return reply.body[1]
+    finally:
+        # Release the BlueZ write lock before using Bleak WriteValue.
+        for fd in reply.unix_fds:
+            os.close(fd)
 
 
 class HCALORY:
@@ -108,39 +146,44 @@ class HCALORY:
         self.tasks = [asyncio.create_task(self.keepalive(q))]
 
     async def _bluez_mtu(self):
-        # Bleak 3.1's helper temporarily acquires the first command characteristic.
-        # Do not probe a different characteristic or the notification fallback.
         backend = getattr(self.client, "_backend", None)
-        if type(backend).__module__ != "bleak.backends.bluezdbus.client":
-            return None
-        acquire = getattr(backend, "_acquire_mtu", None)
-        if not callable(acquire):
+        if (
+            getattr(self.client, "backend_id", None) != "bluez_dbus"
+            and type(backend).__module__ != "bleak.backends.bluezdbus.client"
+        ):
+            _log.info("Skipping BDF7 query on non-BlueZ backend")
             return None
         try:
-            first = next(
-                (
-                    c
-                    for c in self.client.services.characteristics.values()
-                    if "write-without-response" in c.properties
-                ),
-                None,
-            )
-            if first is not self.output or first.uuid.lower() != WRITE:
+            if (
+                self.output.uuid.lower() != WRITE
+                or "write-without-response" not in self.output.properties
+                or self.client.services.get_characteristic(self.output.handle)
+                is not self.output
+            ):
+                _log.warning("BDF7 is not the active command characteristic")
                 return None
-            await asyncio.wait_for(acquire(), 2)
-            mtu = self.client.mtu_size
-            if type(mtu) is int and 23 <= mtu <= 517:
-                return mtu
+            bus = getattr(backend, "_bus", None)
+            if bus is None:
+                _log.warning("No active BlueZ bus for BDF7 query")
+                return None
+            path = self.output.obj[0]
+            mtu = await asyncio.wait_for(_acquire_write(bus, path), 2)
+            if isinstance(mtu, int) and 23 <= mtu <= 517:
+                return int(mtu)
+            if mtu is not None:
+                _log.warning("Invalid ATT MTU for BDF7")
         except (
             BleakError,
             OSError,
             AttributeError,
-            AssertionError,
+            ImportError,
             RuntimeError,
             IndexError,
+            KeyError,
             TypeError,
+            ValueError,
         ) as exc:
-            _log.warning("BlueZ capacity query failed (%s)", type(exc).__name__)
+            _log.warning("BDF7 capacity query failed (%s)", type(exc).__name__)
         return None
 
     def _write_limit(self):

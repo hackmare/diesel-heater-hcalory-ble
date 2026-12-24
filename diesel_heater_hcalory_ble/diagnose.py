@@ -64,7 +64,10 @@ class Probe(HCALORY):
                 flush=True,
             )
         else:
-            print("BlueZ MTU query unavailable")
+            print(
+                "BlueZ MTU query unavailable, backend:",
+                type(getattr(self.client, "_backend", None)).__name__,
+            )
         return mtu
 
     async def _inspect_short_link(self):

@@ -97,6 +97,8 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
             probe = Probe()
             probe.output = SimpleNamespace(
                 uuid=WRITE,
+                handle=2,
+                obj=("/test/bdf7", {}),
                 properties=["write-without-response"],
                 max_write_without_response_size=20,
             )
@@ -104,11 +106,12 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
             probe.queue.put_nowait((0, incoming(b20=133, b21=1, b22=18, b23=2)))
             probe.queue.put_nowait(None)
             probe.client = Mock(is_connected=True, mtu_size=mtu)
-            probe.client.services.characteristics = {1: probe.output}
-            acquire = AsyncMock()
+            probe.client.services.get_characteristic.return_value = probe.output
+            acquire = AsyncMock(return_value=mtu)
             probe.client._backend = FakeBlueZ()
-            probe.client._backend._acquire_mtu = acquire
+            probe.client._backend._bus = object()
             with (
+                patch("diesel_heater_hcalory_ble._acquire_write", acquire),
                 patch("diesel_heater_hcalory_ble._WRITE_WAIT", 0.01),
                 redirect_stdout(io.StringIO()) as out,
                 self.assertLogs("diesel_heater_hcalory_ble", level="WARNING"),
@@ -133,20 +136,28 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
             h = Probe()
             h.output = SimpleNamespace(
                 uuid=WRITE,
+                handle=2,
+                obj=("/test/bdf7", {}),
                 properties=["write-without-response"],
                 max_write_without_response_size=20,
             )
             client = h.client = Mock(is_connected=True, mtu_size=mtu)
             client._backend = FakeBlueZ()
-            client._backend._acquire_mtu = AsyncMock()
-            client.services.characteristics = {1: h.output}
+            client._backend._bus = object()
+            client.services.characteristics = {1: Mock(), 2: h.output}
+            client.services.get_characteristic.side_effect = (
+                client.services.characteristics.get
+            )
+            acquire = AsyncMock(return_value=mtu)
             client.write_gatt_char = AsyncMock()
             client.disconnect = AsyncMock()
             with (
                 redirect_stdout(io.StringIO()),
                 self.assertLogs("diesel_heater_hcalory_ble", level="WARNING"),
             ):
-                await h._wait_for_status_capacity()
+                with patch("diesel_heater_hcalory_ble._acquire_write", acquire):
+                    await h._wait_for_status_capacity()
+                acquire.assert_awaited_once_with(client._backend._bus, "/test/bdf7")
                 h.ready = True
                 await h.write(button(0))
                 client.write_gatt_char.assert_awaited_once_with(
@@ -168,22 +179,26 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
         h = HCALORY()
         h.output = SimpleNamespace(
             uuid=WRITE,
+            handle=2,
+            obj=("/test/bdf7", {}),
             properties=["write-without-response"],
             max_write_without_response_size=20,
         )
         h.client = Mock(is_connected=True, mtu_size=247)
         h.client._backend = FakeBlueZ()
-        acquire = h.client._backend._acquire_mtu = AsyncMock(
-            side_effect=BleakError("PRIVATE")
-        )
-        h.client.services.characteristics = {
-            1: Mock(properties=["write-without-response"]),
-            2: h.output,
-        }
-        self.assertIsNone(await h._bluez_mtu())
-        acquire.assert_not_called()
-        h.client.services.characteristics = {1: h.output}
-        with self.assertLogs("diesel_heater_hcalory_ble", level="WARNING") as logs:
+        h.client._backend._bus = object()
+        with (
+            patch(
+                "diesel_heater_hcalory_ble._acquire_write",
+                side_effect=BleakError("PRIVATE"),
+            ) as acquire,
+            self.assertLogs("diesel_heater_hcalory_ble", level="WARNING") as logs,
+        ):
+            h.client.services.get_characteristic.return_value = Mock()
             self.assertIsNone(await h._bluez_mtu())
+            acquire.assert_not_called()
+            h.client.services.get_characteristic.return_value = h.output
+            self.assertIsNone(await h._bluez_mtu())
+            acquire.assert_awaited_once()
         self.assertNotIn("PRIVATE", str(logs.output))
         self.assertEqual(h._write_limit(), 20)

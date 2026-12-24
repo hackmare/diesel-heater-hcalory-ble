@@ -44,9 +44,9 @@ It reports the connection stage and write limits, with up to three attempts
 ten seconds apart. Login rejection stops the test. It does not run schedules.
 
 When the characteristic reports 20 bytes, the Linux connector checks
-BlueZ immediately after login using Bleak's private MTU helper (verified
-against Bleak 3.1.0). It only queries when the first command characteristic
-is the selected BDF7. The helper releases the acquired descriptor. A fresh
+BlueZ immediately after login via Bleak’s Linux D-Bus connection. It targets
+the selected BDF7 characteristic by handle and object path, independent
+of enumeration order. The connector closes the acquired descriptor. A fresh
 ATT MTU of at least 25 permits a 22-byte protocol frame on that client and
 characteristic only. A different client or a disconnect invalidates the
 fallback. An unavailable or insufficient MTU never raises the write limit.
