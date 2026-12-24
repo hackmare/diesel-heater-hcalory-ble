@@ -8,6 +8,7 @@ from pathlib import Path
 from bleak.exc import BleakError
 
 from . import HCALORY
+from .protocol import decode
 
 
 class Probe(HCALORY):
@@ -33,12 +34,77 @@ class Probe(HCALORY):
             self.output.max_write_without_response_size,
             flush=True,
         )
-        await super()._wait_for_status_capacity()
+        try:
+            await super()._wait_for_status_capacity()
+        except ConnectionError:
+            if self.client and self.client.is_connected:
+                await self._inspect_short_link()
+            raise
         print(
             "Ready. Reported limit",
             self.output.max_write_without_response_size,
             flush=True,
         )
+
+    async def _inspect_short_link(self):
+        # Bleak's private BlueZ helper uses the first write-without-response
+        # characteristic. Never fall back to another characteristic or notify.
+        backend = getattr(self.client, "_backend", None)
+        acquire = getattr(backend, "_acquire_mtu", None)
+        if callable(acquire):
+            try:
+                first = next(
+                    (
+                        c
+                        for c in self.client.services.characteristics.values()
+                        if "write-without-response" in c.properties
+                    ),
+                    None,
+                )
+                if first is self.output:
+                    await asyncio.wait_for(acquire(), 3)
+                    mtu = self.client.mtu_size
+                    print(
+                        "BlueZ AcquireWrite ATT MTU",
+                        mtu,
+                        "payload",
+                        mtu - 3,
+                        "Bleak limit",
+                        self.output.max_write_without_response_size,
+                        flush=True,
+                    )
+                else:
+                    print("Skipping MTU query: first writable characteristic differs")
+            except (
+                BleakError,
+                OSError,
+                AttributeError,
+                AssertionError,
+                RuntimeError,
+                IndexError,
+            ) as exc:
+                print("MTU query failed", type(exc).__name__, flush=True)
+        else:
+            print("BlueZ MTU query unavailable")
+        # Include any frames buffered since authentication during the wait.
+        count = 0
+        try:
+            async with asyncio.timeout(2):
+                while True:
+                    item = await self.queue.get()
+                    if item is None:
+                        print("Disconnected while listening")
+                        break
+                    _, frame = item
+                    if frame[7:9] == bytes([35, 3]):
+                        try:
+                            decode(frame)
+                        except ValueError:
+                            continue
+                        count += 1
+        except TimeoutError:
+            pass
+        print("Valid unsolicited status frames since login:", count, flush=True)
 
 
 async def diagnose(binding):

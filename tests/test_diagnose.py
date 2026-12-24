@@ -1,3 +1,4 @@
+import asyncio
 import io
 import unittest
 from contextlib import redirect_stdout
@@ -79,3 +80,38 @@ class Diagnostic(unittest.IsolatedAsyncioTestCase):
         self.assertIn("status request bytes 22 limit 64", out.getvalue())
         self.assertEqual(out.getvalue().count("Reading"), 5)
         self.assertNotIn("2468", out.getvalue())
+
+    async def test_mtu_probe_only_measures_and_keeps_short_link_blocked(self):
+        from types import SimpleNamespace
+
+        from test_protocol import incoming
+
+        from diesel_heater_hcalory_ble.diagnose import Probe
+
+        for mtu in (23, 64):
+            probe = Probe()
+            probe.output = SimpleNamespace(
+                properties=["write-without-response"],
+                max_write_without_response_size=20,
+            )
+            probe.queue = asyncio.Queue()
+            probe.queue.put_nowait((0, incoming(b20=133, b21=1, b22=18, b23=2)))
+            probe.queue.put_nowait(None)
+            probe.client = Mock(is_connected=True, mtu_size=mtu)
+            probe.client.services.characteristics = {1: probe.output}
+            acquire = AsyncMock()
+            probe.client._backend._acquire_mtu = acquire
+            with (
+                patch("diesel_heater_hcalory_ble._WRITE_WAIT", 0.01),
+                redirect_stdout(io.StringIO()) as out,
+                self.assertLogs("diesel_heater_hcalory_ble", level="WARNING"),
+                self.assertRaisesRegex(ConnectionError, "Insufficient"),
+            ):
+                await probe._wait_for_status_capacity()
+            acquire.assert_awaited_once()
+            probe.client.write_gatt_char.assert_not_called()
+            self.assertIn(
+                f"ATT MTU {mtu} payload {mtu - 3} Bleak limit 20", out.getvalue()
+            )
+            self.assertIn("frames since login: 1", out.getvalue())
+            self.assertFalse(probe.ready)

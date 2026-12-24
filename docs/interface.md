@@ -42,3 +42,11 @@ For an isolated read-only check with other Bluetooth clients stopped, run
 It uses the saved identity, disables controls, and requests five readings.
 It reports the connection stage and write limits, with up to three attempts
 ten seconds apart. Login rejection stops the test. It does not run schedules.
+
+If the reported limit stays short, the diagnostic checks for a second
+measurement on Linux. When Bleak's private BlueZ MTU helper is available
+and its first write-without-response characteristic is BDF7, it queries
+AcquireWrite and releases the descriptor without sending a packet. It
+reports ATT MTU, the corresponding payload ceiling (MTU minus three),
+the characteristic limit and a count of unsolicited valid status frames.
+These observations never override a write limit or enable a connection.
