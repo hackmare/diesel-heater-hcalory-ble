@@ -63,7 +63,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
             pin.chmod(0o600)
             h = HCALORY()
             await h.connect(
-                dict(pinFile=str(pin), address="demo", allow=["setTargetC"])
+                {"pinFile": str(pin), "address": "demo", "allow": ["setTargetC"]}
             )
             stream = h.observe()
             self.assertEqual((await asyncio.wait_for(anext(stream), 1))["targetC"], 18)
@@ -80,6 +80,61 @@ class Session(unittest.IsolatedAsyncioTestCase):
                 ],
             )
             await h.disconnect()
+
+    async def test_delayed_write_limit_after_login(self):
+        class SlowClient(Client):
+            async def write_gatt_char(self, c, data, response):
+                if not self.writes:
+                    self.max_write_without_response_size = 20
+                    asyncio.get_running_loop().call_later(
+                        0.01, setattr, self, "max_write_without_response_size", 22
+                    )
+                await super().write_gatt_char(c, data, response)
+
+        with (
+            TemporaryDirectory() as folder,
+            patch(
+                "diesel_heater_hcalory_ble.BleakScanner.find_device_by_address",
+                AsyncMock(return_value=SimpleNamespace(address="demo")),
+            ),
+            patch("diesel_heater_hcalory_ble.BleakClient", SlowClient),
+        ):
+            pin = Path(folder) / "demo"
+            pin.write_text("2468")
+            pin.chmod(0o600)
+            h = HCALORY()
+            self.addAsyncCleanup(h.disconnect)
+            await h.connect({"pinFile": str(pin), "address": "demo"})
+            sample = await asyncio.wait_for(anext(h.observe()), 1)
+            self.assertEqual(sample["targetC"], 18)
+            self.assertEqual(h.client.writes, [login("2468"), button(0)])
+            self.assertFalse(h.capabilities()["operations"])
+
+    async def test_short_limit_never_splits_or_sends(self):
+        h = HCALORY()
+        h.output = h.client = Client(None, None)
+        h.output.max_write_without_response_size = 20
+        with (
+            patch("diesel_heater_hcalory_ble._WRITE_WAIT", 0.01),
+            self.assertLogs("diesel_heater_hcalory_ble", level="WARNING") as logs,
+        ):
+            with self.assertRaisesRegex(ConnectionError, "Insufficient"):
+                await h._wait_for_status_capacity()
+            with self.assertRaisesRegex(ConnectionError, "payload too large"):
+                await h.write(button(0))
+        self.assertIn("needs 22 bytes, reported limit 20", logs.output[0])
+        self.assertEqual(h.client.writes, [])
+        self.assertFalse(h.ready)
+        self.assertFalse(h.tasks)
+
+    async def test_disconnect_during_negotiation(self):
+        h = HCALORY()
+        h.output = h.client = Client(None, None)
+        h.output.max_write_without_response_size = 20
+        asyncio.get_running_loop().call_soon(setattr, h.client, "is_connected", False)
+        with self.assertRaisesRegex(ConnectionError, "Disconnected"):
+            await asyncio.wait_for(h._wait_for_status_capacity(), 1)
+        self.assertEqual(h.client.writes, [])
 
     def test_guards(self):
         t = incoming(b20=133, b21=1, b22=20, b23=1)

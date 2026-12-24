@@ -23,3 +23,37 @@ heaters remain unverified. Keep live hardware tests separate from CI.
 
 Reference for independent protocol validation:
 [HCALORY protocol notes](https://github.com/Spettacolo83/homeassistant-diesel-heater/blob/main/docs/protocols/HCALORY.md).
+
+## Write size during connection
+
+The 18-byte login can succeed while the reported write limit is still 20
+bytes. After authentication, the connector waits up to five seconds for
+the characteristic to accept a whole 22-byte status request. A persistently
+short limit produces a warning with the required and reported lengths and
+a connection failure. The controller can then reconnect. No packet is split
+and no control command is queued for later delivery.
+
+On Linux check `bluetoothctl --version`. [Bleak documents](https://bleak.readthedocs.io/en/latest/api/index.html#bleak.backends.characteristic.BleakGATTCharacteristic.max_write_without_response_size)
+that BlueZ older than 5.62 always reports 20 for this property. A newer
+version alone does not guarantee a sufficient negotiated limit.
+
+For an isolated read-only check with other Bluetooth clients stopped, run
+`python -m diesel_heater_hcalory_ble.diagnose CONFIG_FILE HEATER_ID`.
+It uses the saved identity, disables controls, and requests five readings.
+It reports the connection stage and write limits, with up to three attempts
+ten seconds apart. Login rejection stops the test. It does not run schedules.
+
+When the characteristic reports 20 bytes, the Linux connector checks
+BlueZ immediately after login via Bleak’s Linux D-Bus connection. It targets
+the selected BDF7 characteristic by handle and object path, independent
+of enumeration order. The connector closes the acquired descriptor. A fresh
+ATT MTU of at least 25 permits a 22-byte protocol frame on that client and
+characteristic only. A different client or a disconnect invalidates the
+fallback. An unavailable or insufficient MTU never raises the write limit.
+The normal characteristic limit still applies outside this fallback.
+
+Add `--sustained` to the diagnostic to require at least 20 seconds of
+readings and five completed status writes within 40 seconds per session.
+A completed write without response does not prove the heater acted on it.
+This check does not enable heating controls. On a short link the diagnostic
+counts unsolicited status packets separately.

@@ -1,10 +1,13 @@
 """One session per instance. The controller supervises reconnects."""
 
 import asyncio
+import logging
+import os
 import time
 from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
+from bleak.exc import BleakError
 
 from .protocol import OPERATIONS, Framer, button, command, decode, login
 
@@ -16,6 +19,45 @@ def uuid(short):
 SERVICE = uuid("bd39")
 WRITE = uuid("bdf7")
 NOTIFY = uuid("bdf8")
+_WRITE_WAIT = 5.0
+_log = logging.getLogger(__name__)
+
+
+async def _acquire_write(bus, path):
+    # dbus-fast is a Linux-only dependency of Bleak. Only query the selected
+    # characteristic. Bleak's private MTU helper chooses the first writable one.
+    from dbus_fast.message import Message
+
+    reply = await bus.call(
+        Message(
+            destination="org.bluez",
+            path=path,
+            interface="org.bluez.GattCharacteristic1",
+            member="AcquireWrite",
+            signature="a{sv}",
+            body=[{}],
+        )
+    )
+    if reply is None:
+        _log.warning("BDF7 AcquireWrite returned no reply")
+        return None
+    try:
+        if reply.error_name:
+            _log.warning("BDF7 AcquireWrite rejected (%s)", reply.error_name)
+            return None
+        if (
+            reply.signature != "hq"
+            or len(reply.unix_fds) != 1
+            or len(reply.body) != 2
+            or reply.body[0] != 0
+        ):
+            _log.warning("Unexpected BDF7 AcquireWrite reply")
+            return None
+        return reply.body[1]
+    finally:
+        # Release the BlueZ write lock before using Bleak WriteValue.
+        for fd in reply.unix_fds:
+            os.close(fd)
 
 
 class HCALORY:
@@ -25,6 +67,7 @@ class HCALORY:
         self.tasks = []
         self.latest = None
         self.ready = False
+        self._verified_link = None
         self.tx = asyncio.Lock()
 
     def capabilities(self):
@@ -43,6 +86,7 @@ class HCALORY:
         return [{"name": p.name, "address": p.address} for p in devices]
 
     async def connect(self, binding):
+        self._verified_link = None
         self.enabled = set(binding.get("allow", []))
         if not self.enabled <= OPERATIONS:
             raise ValueError("Unrecognized permission")
@@ -95,14 +139,109 @@ class HCALORY:
                     if f[17] != 1:
                         raise PermissionError("Device authentication failed")
                     break
+        # BlueZ can initially report only 20 bytes even after the login reply.
+        # Wait only during setup, never delay or replay an operator command.
+        await self._wait_for_status_capacity()
         self.ready = True
         self.tasks = [asyncio.create_task(self.keepalive(q))]
+
+    async def _bluez_mtu(self):
+        backend = getattr(self.client, "_backend", None)
+        if (
+            getattr(self.client, "backend_id", None) != "bluez_dbus"
+            and type(backend).__module__ != "bleak.backends.bluezdbus.client"
+        ):
+            _log.info("Skipping BDF7 query on non-BlueZ backend")
+            return None
+        try:
+            if (
+                self.output.uuid.lower() != WRITE
+                or "write-without-response" not in self.output.properties
+                or self.client.services.get_characteristic(self.output.handle)
+                is not self.output
+            ):
+                _log.warning("BDF7 is not the active command characteristic")
+                return None
+            bus = getattr(backend, "_bus", None)
+            if bus is None:
+                _log.warning("No active BlueZ bus for BDF7 query")
+                return None
+            path = self.output.obj[0]
+            mtu = await asyncio.wait_for(_acquire_write(bus, path), 2)
+            if isinstance(mtu, int) and 23 <= mtu <= 517:
+                return int(mtu)
+            if mtu is not None:
+                _log.warning("Invalid ATT MTU for BDF7")
+        except (
+            BleakError,
+            OSError,
+            AttributeError,
+            ImportError,
+            RuntimeError,
+            IndexError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            _log.warning("BDF7 capacity query failed (%s)", type(exc).__name__)
+        return None
+
+    def _write_limit(self):
+        reported = self.output.max_write_without_response_size
+        if reported == 20 and self._verified_link is not None:
+            client, output = self._verified_link
+            if client is self.client and output is self.output:
+                return len(button(0))
+        return reported
+
+    async def _wait_for_status_capacity(self):
+        required = len(button(0))
+        client, output = self.client, self.output
+        limit = output.max_write_without_response_size
+        queried = False
+        try:
+            async with asyncio.timeout(_WRITE_WAIT):
+                while self.client and self.client.is_connected:
+                    limit = self.output.max_write_without_response_size
+                    if limit >= required:
+                        return
+                    if limit == 20 and not queried:
+                        queried = True
+                        mtu = await self._bluez_mtu()
+                        if mtu is not None and mtu - 3 >= required:
+                            # Allow BlueZ to finish releasing the temporary descriptor.
+                            await asyncio.sleep(0.1)
+                            if (
+                                self.client is not client
+                                or self.output is not output
+                                or not client.is_connected
+                            ):
+                                raise ConnectionError(
+                                    "Disconnected during BLE negotiation"
+                                )
+                            self._verified_link = (client, output)
+                            if self._write_limit() >= required:
+                                return
+                    await asyncio.sleep(0.1)
+                raise ConnectionError("Disconnected during BLE negotiation")
+        except TimeoutError as exc:
+            _log.warning(
+                "BLE status request needs %d bytes, reported limit %d after %.1fs",
+                required,
+                limit,
+                _WRITE_WAIT,
+            )
+            raise ConnectionError("Insufficient BLE write capacity") from exc
 
     async def write(self, data):
         async with self.tx:
             if not self.client or not self.client.is_connected:
                 raise ConnectionError()
-            if len(data) > self.output.max_write_without_response_size:
+            limit = self._write_limit()
+            if len(data) > limit:
+                _log.warning(
+                    "BLE write needs %d bytes, reported limit %d", len(data), limit
+                )
                 raise ConnectionError("BLE payload too large")
             await self.client.write_gatt_char(self.output, data, response=False)
 
@@ -143,6 +282,7 @@ class HCALORY:
         await self.write(command(frame, operation, value))
 
     async def disconnect(self):
+        self._verified_link = None
         self.ready = False
         self.latest = None
         for task in self.tasks:
