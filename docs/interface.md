@@ -73,3 +73,16 @@ identifies the stalled phase and does not establish whether the underlying
 cause is the adapter, BlueZ or another client. Logs include the D-Bus error
 name when available and exclude the message body. Recovery follows the
 controller's normal retry schedule.
+
+### Health reporting
+
+The controller can read an exception's stable `health_code` to distinguish
+authentication, binding, service discovery, write capacity, status polling,
+notification overflow, stale frames and link loss. Raw error messages stay
+out of the health feed.
+
+The optional asynchronous `service_status()` probe checks bluetooth.service
+through systemctl on Linux. It returns active with a private invocation ID,
+down for an inactive or failed service, unknown when the check is inconclusive,
+or unsupported when unavailable. It never starts discovery or changes the service.
+A healthy service can still have a stalled scanner.
