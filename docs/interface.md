@@ -57,3 +57,19 @@ readings and five completed status writes within 40 seconds per session.
 A completed write without response does not prove the heater acted on it.
 This check does not enable heating controls. On a short link the diagnostic
 counts unsolicited status packets separately.
+
+## Bluetooth discovery watchdog
+
+Normal discovery attempts have three separate limits. The scanner has
+8 seconds to start, up to 10 seconds to find the bound heater during a
+connection attempt, and 4 seconds to stop. The watchdog uses the existing
+scan and does not open a second discovery session or restart BlueZ.
+
+A failed attempt raises a ConnectionError with a health_code attribute.
+The controller can distinguish discovery_start_timeout, discovery_stop_timeout,
+discovery_start_failed, discovery_stop_failed and device_not_seen. The last
+code means discovery completed without the expected advertisement. A timeout
+identifies the stalled phase and does not establish whether the underlying
+cause is the adapter, BlueZ or another client. Logs include the D-Bus error
+name when available and exclude the message body. Recovery follows the
+controller's normal retry schedule.

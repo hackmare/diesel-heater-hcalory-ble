@@ -6,9 +6,10 @@ import os
 import time
 from pathlib import Path
 
-from bleak import BleakClient, BleakScanner
+from bleak import BleakClient
 from bleak.exc import BleakError
 
+from .watchdog import DiscoveryFailure, WatchedScanner, error_name
 from .protocol import OPERATIONS, Framer, button, command, decode, login
 
 
@@ -82,7 +83,7 @@ class HCALORY:
         }
 
     async def discover(self):
-        devices = await BleakScanner.discover(service_uuids=[SERVICE], timeout=8)
+        devices = await WatchedScanner.discover(service_uuids=[SERVICE], timeout=8)
         return [{"name": p.name, "address": p.address} for p in devices]
 
     async def connect(self, binding):
@@ -94,11 +95,15 @@ class HCALORY:
         pin = Path(binding["pinFile"])
         if not pin.is_file() or pin.stat().st_mode & 0o077:
             raise ValueError("Use an owner-only PIN file")
-        device = await BleakScanner.find_device_by_address(
-            address, timeout=10, service_uuids=[SERVICE]
-        )
+        try:
+            device = await WatchedScanner.find_device_by_address(
+                address, timeout=10, service_uuids=[SERVICE]
+            )
+        except DiscoveryFailure as exc:
+            _log.warning("Bluetooth %s (%s)", exc.health_code, error_name(exc.__cause__))
+            raise
         if not device or device.address.lower() != address.lower():
-            raise ConnectionError()
+            raise DiscoveryFailure("device_not_seen")
         q = asyncio.Queue(maxsize=32)
         self.queue = q
         parser = Framer()
