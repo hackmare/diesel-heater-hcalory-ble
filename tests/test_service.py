@@ -52,7 +52,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             patch.dict("sys.modules", modules),
             patch("diesel_heater_hcalory_ble.service.sys.platform", "linux"),
             patch(
-                "diesel_heater_hcalory_ble.service.which", return_value="/usr/bin/sudo"
+                "diesel_heater_hcalory_ble.service.which", return_value="/usr/bin/systemctl"
             ),
             patch("diesel_heater_hcalory_ble.service.subprocess.run") as run,
         ):
@@ -72,7 +72,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await recover_service(), "restart_requested")
             self.assertEqual(
                 run.call_args.args[0],
-                ["sudo", "-n", "systemctl", "restart", "bluetooth.service"],
+                ["systemctl", "--no-ask-password", "restart", "bluetooth.service"],
             )
             run.return_value.returncode = 1
             self.assertEqual(await recover_service(), "restart_failed")

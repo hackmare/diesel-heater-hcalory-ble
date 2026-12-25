@@ -88,8 +88,15 @@ or unsupported when unavailable. It never starts discovery or changes the servic
 A healthy service can still have a stalled scanner.
 
 Optional automatic recovery checks BlueZ's connected-device inventory before
-requesting a restart through noninteractive sudo. Missing inventory, connected
+requesting a restart through systemd's noninteractive authorization. Missing inventory, connected
 devices or insufficient privileges prevent recovery. The check is a point-in-time
 observation, and another client may connect immediately afterward. Enable this
 only on a host where restarting the shared Bluetooth service is acceptable.
 The administrator must explicitly grant narrowly scoped service restart privileges.
+The connector calls `systemctl --no-ask-password restart bluetooth.service`.
+On a systemd host using polkit it can be authorized using a rule matching the
+service account, the `org.freedesktop.systemd1.manage-units` action, the exact
+`bluetooth.service` unit and the `restart` verb. Preserve
+`NoNewPrivileges=yes` on the controller. Do not grant general unit management
+or passwordless sudo. If authorization is denied the connector reports a failed
+restart attempt without changing privileges.

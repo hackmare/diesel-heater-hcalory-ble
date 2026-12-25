@@ -1,4 +1,4 @@
-"""Read-only BlueZ service observation, independent of the Bluetooth radio."""
+"""Observe and optionally recover the BlueZ service."""
 
 import asyncio
 import re
@@ -48,7 +48,7 @@ async def service_status():
 
 async def recover_service():
     """Only restart through explicitly provisioned noninteractive privileges."""
-    if sys.platform != "linux" or not which("sudo"):
+    if sys.platform != "linux" or not which("systemctl"):
         return "unsupported"
     from dbus_fast import BusType, Message, MessageType
     from dbus_fast.aio import MessageBus
@@ -85,7 +85,7 @@ async def recover_service():
     try:
         result = await asyncio.to_thread(
             subprocess.run,
-            ["sudo", "-n", "systemctl", "restart", "bluetooth.service"],
+            ["systemctl", "--no-ask-password", "restart", "bluetooth.service"],
             capture_output=True,
             timeout=20,
             check=False,
