@@ -10,7 +10,7 @@ from bleak import BleakClient
 from bleak.exc import BleakError
 
 from .protocol import OPERATIONS, Framer, button, command, decode, login
-from .service import service_status
+from .service import recover_service, service_status
 from .watchdog import DiscoveryFailure, WatchedScanner, error_name
 
 
@@ -74,6 +74,7 @@ class LinkFailure(ConnectionError):
 
 class HCALORY:
     service_status = staticmethod(service_status)
+    recover_service = staticmethod(recover_service)
 
     def __init__(self):
         self.enabled = set()

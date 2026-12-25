@@ -86,3 +86,10 @@ through systemctl on Linux. It returns active with a private invocation ID,
 down for an inactive or failed service, unknown when the check is inconclusive,
 or unsupported when unavailable. It never starts discovery or changes the service.
 A healthy service can still have a stalled scanner.
+
+Optional automatic recovery checks BlueZ's connected-device inventory before
+requesting a restart through noninteractive sudo. Missing inventory, connected
+devices or insufficient privileges prevent recovery. The check is a point-in-time
+observation, and another client may connect immediately afterward. Enable this
+only on a host where restarting the shared Bluetooth service is acceptable.
+The administrator must explicitly grant narrowly scoped service restart privileges.
