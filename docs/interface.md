@@ -57,3 +57,39 @@ readings and five completed status writes within 40 seconds per session.
 A completed write without response does not prove the heater acted on it.
 This check does not enable heating controls. On a short link the diagnostic
 counts unsolicited status packets separately.
+
+## Bluetooth discovery watchdog
+
+Normal discovery attempts have three separate limits. The scanner has
+8 seconds to start, up to 10 seconds to find the bound heater during a
+connection attempt, and 4 seconds to stop. The watchdog uses the existing
+scan and does not open a second discovery session or restart BlueZ.
+
+A failed attempt raises a ConnectionError with a health_code attribute.
+The controller can distinguish discovery_start_timeout, discovery_stop_timeout,
+discovery_start_failed, discovery_stop_failed and device_not_seen. The last
+code means discovery completed without the expected advertisement. A timeout
+identifies the stalled phase and does not establish whether the underlying
+cause is the adapter, BlueZ or another client. Logs include the D-Bus error
+name when available and exclude the message body. Recovery follows the
+controller's normal retry schedule.
+
+### Health reporting
+
+The controller can read an exception's stable `health_code` to distinguish
+authentication, binding, service discovery, write capacity, status polling,
+notification overflow, stale frames and link loss. Raw error messages stay
+out of the health feed.
+
+The optional asynchronous `service_status()` probe checks bluetooth.service
+through systemctl on Linux. It returns active with a private invocation ID,
+down for an inactive or failed service, unknown when the check is inconclusive,
+or unsupported when unavailable. It never starts discovery or changes the service.
+A healthy service can still have a stalled scanner.
+
+Optional automatic recovery checks BlueZ's connected-device inventory before
+requesting a restart through noninteractive sudo. Missing inventory, connected
+devices or insufficient privileges prevent recovery. The check is a point-in-time
+observation, and another client may connect immediately afterward. Enable this
+only on a host where restarting the shared Bluetooth service is acceptable.
+The administrator must explicitly grant narrowly scoped service restart privileges.

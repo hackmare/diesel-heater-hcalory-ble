@@ -6,10 +6,12 @@ import os
 import time
 from pathlib import Path
 
-from bleak import BleakClient, BleakScanner
+from bleak import BleakClient
 from bleak.exc import BleakError
 
 from .protocol import OPERATIONS, Framer, button, command, decode, login
+from .service import recover_service, service_status
+from .watchdog import DiscoveryFailure, WatchedScanner, error_name
 
 
 def uuid(short):
@@ -60,7 +62,20 @@ async def _acquire_write(bus, path):
             os.close(fd)
 
 
+class LoginFailure(PermissionError):
+    health_code = "authentication_failed"
+
+
+class LinkFailure(ConnectionError):
+    def __init__(self, code, detail):
+        self.health_code = code
+        super().__init__(detail)
+
+
 class HCALORY:
+    service_status = staticmethod(service_status)
+    recover_service = staticmethod(recover_service)
+
     def __init__(self):
         self.enabled = set()
         self.client = None
@@ -82,7 +97,7 @@ class HCALORY:
         }
 
     async def discover(self):
-        devices = await BleakScanner.discover(service_uuids=[SERVICE], timeout=8)
+        devices = await WatchedScanner.discover(service_uuids=[SERVICE], timeout=8)
         return [{"name": p.name, "address": p.address} for p in devices]
 
     async def connect(self, binding):
@@ -94,11 +109,17 @@ class HCALORY:
         pin = Path(binding["pinFile"])
         if not pin.is_file() or pin.stat().st_mode & 0o077:
             raise ValueError("Use an owner-only PIN file")
-        device = await BleakScanner.find_device_by_address(
-            address, timeout=10, service_uuids=[SERVICE]
-        )
+        try:
+            device = await WatchedScanner.find_device_by_address(
+                address, timeout=10, service_uuids=[SERVICE]
+            )
+        except DiscoveryFailure as exc:
+            _log.warning(
+                "Bluetooth %s (%s)", exc.health_code, error_name(exc.__cause__)
+            )
+            raise
         if not device or device.address.lower() != address.lower():
-            raise ConnectionError()
+            raise DiscoveryFailure("device_not_seen")
         q = asyncio.Queue(maxsize=32)
         self.queue = q
         parser = Framer()
@@ -107,7 +128,9 @@ class HCALORY:
             if q.full():
                 while not q.empty():
                     q.get_nowait()
-                frame = None
+                frame = LinkFailure(
+                    "notification_overflow", "BLE notification queue full"
+                )
             q.put_nowait(frame)
 
         def on_data(_, raw):
@@ -117,10 +140,10 @@ class HCALORY:
         self.client = BleakClient(device, disconnected_callback=lambda _: accept(None))
         await self.client.connect()
         if binding.get("name") and device.name != binding["name"]:
-            raise ConnectionError("Binding mismatch")
+            raise LinkFailure("binding_mismatch", "Binding mismatch")
         service = self.client.services.get_service(SERVICE)
         if not service:
-            raise ConnectionError("Unknown service")
+            raise LinkFailure("service_mismatch", "Unknown service")
         self.output = service.get_characteristic(WRITE)
         notify = service.get_characteristic(NOTIFY)
         if (
@@ -129,7 +152,7 @@ class HCALORY:
             or not self.output
             or "write-without-response" not in self.output.properties
         ):
-            raise ConnectionError("Unexpected characteristics")
+            raise LinkFailure("service_mismatch", "Unexpected characteristics")
         await self.client.start_notify(notify, on_data)
         await self.write(login(pin.read_text().strip()))
         async with asyncio.timeout(6):
@@ -137,7 +160,7 @@ class HCALORY:
                 _, f = await self.receive()
                 if f[7:9] == bytes([11, 12]) and len(f) >= 19:
                     if f[17] != 1:
-                        raise PermissionError("Device authentication failed")
+                        raise LoginFailure("Device authentication failed")
                     break
         # BlueZ can initially report only 20 bytes even after the login reply.
         # Wait only during setup, never delay or replay an operator command.
@@ -231,19 +254,24 @@ class HCALORY:
                 limit,
                 _WRITE_WAIT,
             )
-            raise ConnectionError("Insufficient BLE write capacity") from exc
+            raise LinkFailure(
+                "write_capacity", "Insufficient BLE write capacity"
+            ) from exc
 
     async def write(self, data):
         async with self.tx:
             if not self.client or not self.client.is_connected:
-                raise ConnectionError()
+                raise LinkFailure("link_lost", "Bluetooth link lost")
             limit = self._write_limit()
             if len(data) > limit:
                 _log.warning(
                     "BLE write needs %d bytes, reported limit %d", len(data), limit
                 )
-                raise ConnectionError("BLE payload too large")
-            await self.client.write_gatt_char(self.output, data, response=False)
+                raise LinkFailure("write_capacity", "BLE payload too large")
+            try:
+                await self.client.write_gatt_char(self.output, data, response=False)
+            except BleakError as exc:
+                raise LinkFailure("write_failed", "BLE write failed") from exc
 
     async def keepalive(self, q):
         try:
@@ -252,14 +280,20 @@ class HCALORY:
                 await asyncio.sleep(2)
         except Exception:  # noqa: BLE001 - isolate transport failures
             if not q.full():
-                q.put_nowait(None)
+                q.put_nowait(
+                    LinkFailure("keepalive_failed", "BLE status request failed")
+                )
             else:
                 self.ready = False
 
     async def receive(self):
         item = await self.queue.get()
-        if item is None or time.monotonic() - item[0] > 5:
-            raise ConnectionError()
+        if isinstance(item, LinkFailure):
+            raise item
+        if item is None:
+            raise LinkFailure("link_lost", "Bluetooth link lost")
+        if time.monotonic() - item[0] > 5:
+            raise LinkFailure("stale_telemetry", "Delayed Bluetooth frame")
         return item
 
     async def observe(self):

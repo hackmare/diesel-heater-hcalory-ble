@@ -53,7 +53,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
         with (
             TemporaryDirectory() as folder,
             patch(
-                "diesel_heater_hcalory_ble.BleakScanner.find_device_by_address",
+                "diesel_heater_hcalory_ble.WatchedScanner.find_device_by_address",
                 AsyncMock(return_value=device),
             ),
             patch("diesel_heater_hcalory_ble.BleakClient", Client),
@@ -94,7 +94,7 @@ class Session(unittest.IsolatedAsyncioTestCase):
         with (
             TemporaryDirectory() as folder,
             patch(
-                "diesel_heater_hcalory_ble.BleakScanner.find_device_by_address",
+                "diesel_heater_hcalory_ble.WatchedScanner.find_device_by_address",
                 AsyncMock(return_value=SimpleNamespace(address="demo")),
             ),
             patch("diesel_heater_hcalory_ble.BleakClient", SlowClient),
